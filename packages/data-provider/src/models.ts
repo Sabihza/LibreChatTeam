@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { AgentSubagentsConfig } from './types/assistants';
 import type { TModelSpecPreset } from './schemas';
 import {
   EModelEndpoint,
@@ -7,6 +8,7 @@ import {
   AuthType,
   authTypeSchema,
 } from './schemas';
+import { MAX_SUBAGENTS } from './limits';
 
 export type TModelSpec = {
   name: string;
@@ -14,6 +16,7 @@ export type TModelSpec = {
   preset: TModelSpecPreset;
   order?: number;
   default?: boolean;
+  softDefault?: boolean;
   description?: string;
   /**
    * Optional group name for organizing specs in the UI selector.
@@ -40,7 +43,14 @@ export type TModelSpec = {
   artifacts?: string | boolean;
   mcpServers?: string[];
   skills?: boolean | string[];
+  subagents?: AgentSubagentsConfig;
 };
+
+export const modelSpecSubagentsSchema = z.object({
+  enabled: z.boolean().optional(),
+  allowSelf: z.boolean().optional(),
+  agent_ids: z.array(z.string()).max(MAX_SUBAGENTS).optional(),
+});
 
 export const tModelSpecSchema = z.object({
   name: z.string(),
@@ -48,6 +58,7 @@ export const tModelSpecSchema = z.object({
   preset: tModelSpecPresetSchema,
   order: z.number().optional(),
   default: z.boolean().optional(),
+  softDefault: z.boolean().optional(),
   description: z.string().optional(),
   group: z.string().optional(),
   groupIcon: z.union([z.string(), eModelEndpointSchema]).optional(),
@@ -62,6 +73,7 @@ export const tModelSpecSchema = z.object({
   artifacts: z.union([z.string(), z.boolean()]).optional(),
   mcpServers: z.array(z.string()).optional(),
   skills: z.union([z.boolean(), z.array(z.string())]).optional(),
+  subagents: modelSpecSubagentsSchema.optional(),
 });
 
 export const specsConfigSchema = z.object({
