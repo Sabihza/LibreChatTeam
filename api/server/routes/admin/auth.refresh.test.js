@@ -43,6 +43,7 @@ jest.mock('@librechat/api', () => {
     tenantContextMiddleware: jest.fn((req, res, next) => next()),
     preAuthTenantMiddleware: jest.fn((req, res, next) => next()),
     applyAdminRefresh: jest.fn(),
+    applyGoogleAdminRefresh: jest.fn(),
     AdminRefreshError,
     buildOpenIDRefreshParams: jest.fn(() => {
       const params = {};
@@ -104,7 +105,12 @@ jest.mock('~/server/middleware', () => ({
 
 const openIdClient = require('openid-client');
 const { logger } = require('@librechat/data-schemas');
-const { isEnabled, applyAdminRefresh, buildOpenIDRefreshParams } = require('@librechat/api');
+const {
+  isEnabled,
+  applyAdminRefresh,
+  applyGoogleAdminRefresh,
+  buildOpenIDRefreshParams,
+} = require('@librechat/api');
 const { getOpenIdConfig } = require('~/strategies');
 const adminAuthRouter = require('./auth');
 
@@ -246,5 +252,116 @@ describe('admin auth OpenID refresh route', () => {
     expect(debugOutput).not.toContain('new-admin-id');
     expect(debugOutput).not.toContain('new-admin-refresh');
     expect(debugOutput).not.toContain('https://api.example.com');
+  });
+});
+
+describe('admin auth Google refresh route', () => {
+  let app;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    delete process.env.SESSION_EXPIRY;
+
+    app = express();
+    app.use(express.json());
+    app.use('/api/admin', adminAuthRouter);
+
+    process.env.GOOGLE_CLIENT_ID = 'google-client-id';
+    process.env.GOOGLE_CLIENT_SECRET = 'google-client-secret';
+
+    applyGoogleAdminRefresh.mockResolvedValue({
+      token: 'admin-jwt',
+      refreshToken: 'rotated-refresh',
+      user: {
+        _id: 'user-id',
+        id: 'user-id',
+        email: 'admin@example.com',
+        name: 'Admin',
+        username: 'admin',
+        role: 'ADMIN',
+        provider: 'google',
+      },
+      expiresAt: 1234567890,
+    });
+  });
+
+  it('delegates to applyGoogleAdminRefresh with route-supplied deps and options', async () => {
+    const response = await request(app).post('/api/admin/oauth/refresh').send({
+      refresh_token: 'incoming-google-refresh',
+      user_id: '6a343eb8b5025a84b6ca2767',
+      provider: 'google',
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      token: 'admin-jwt',
+      refreshToken: 'rotated-refresh',
+      user: expect.objectContaining({ provider: 'google' }),
+      expiresAt: 1234567890,
+    });
+    expect(applyGoogleAdminRefresh).toHaveBeenCalledWith(
+      expect.objectContaining({
+        findUsers: expect.any(Function),
+        getUserById: expect.any(Function),
+        canAccessAdmin: expect.any(Function),
+        mintToken: expect.any(Function),
+      }),
+      {
+        refreshToken: 'incoming-google-refresh',
+        userId: '6a343eb8b5025a84b6ca2767',
+        tenantId: undefined,
+        clientId: 'google-client-id',
+        clientSecret: 'google-client-secret',
+      },
+    );
+  });
+
+  it('does not require OPENID_REUSE_TOKENS for the google provider', async () => {
+    isEnabled.mockReturnValue(false);
+
+    const response = await request(app)
+      .post('/api/admin/oauth/refresh')
+      .send({ refresh_token: 'incoming-google-refresh', provider: 'google' });
+
+    expect(response.status).toBe(200);
+  });
+
+  it('maps AdminRefreshError thrown by the helper to the documented status and code', async () => {
+    const { AdminRefreshError } = require('@librechat/api');
+    applyGoogleAdminRefresh.mockRejectedValueOnce(
+      new AdminRefreshError('GOOGLE_NOT_CONFIGURED', 503, 'Google admin OAuth is not configured'),
+    );
+
+    const response = await request(app)
+      .post('/api/admin/oauth/refresh')
+      .send({ refresh_token: 'incoming-google-refresh', provider: 'google' });
+
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({
+      error: 'Google admin OAuth is not configured',
+      error_code: 'GOOGLE_NOT_CONFIGURED',
+    });
+  });
+
+  it('returns 500 INTERNAL_ERROR when the helper throws a non-AdminRefreshError', async () => {
+    applyGoogleAdminRefresh.mockRejectedValueOnce(new Error('boom'));
+
+    const response = await request(app)
+      .post('/api/admin/oauth/refresh')
+      .send({ refresh_token: 'incoming-google-refresh', provider: 'google' });
+
+    expect(response.status).toBe(500);
+    expect(response.body.error_code).toBe('INTERNAL_ERROR');
+  });
+
+  it('rejects unknown provider values with INVALID_PROVIDER before calling either helper', async () => {
+    const response = await request(app)
+      .post('/api/admin/oauth/refresh')
+      .send({ refresh_token: 'incoming-refresh', provider: 'github' });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error_code).toBe('INVALID_PROVIDER');
+    expect(applyGoogleAdminRefresh).not.toHaveBeenCalled();
+    expect(applyAdminRefresh).not.toHaveBeenCalled();
   });
 });
